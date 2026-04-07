@@ -16,6 +16,7 @@ enum ServerActionType {
     case select
     case copy
     case reset(key: String?)
+    case rotateKey
     case delete
     case setName(name: String?)
 }
@@ -24,7 +25,8 @@ func == (lhs: ServerActionType, rhs: ServerActionType) -> Bool {
     switch (lhs, rhs) {
     case (.copy, .copy),
          (.delete, .delete),
-         (.select, .select):
+         (.select, .select),
+         (.rotateKey, .rotateKey):
         return true
     case (.reset(let a), .reset(let b)):
         return a == b
@@ -92,7 +94,11 @@ class ServerListViewController: BaseViewController<ServerListViewModel> {
             }
             return nil
         }.asDriver(onErrorDriveWith: .empty())
-        
+
+        // 轮换 server key
+        let rotateServer = action.filter { $0.1 == ServerActionType.rotateKey }
+            .map { $0.0 }.asDriver(onErrorDriveWith: .empty())
+
         // 设置服务器名称
         let setServerName = action.compactMap { r -> (Server, String?)? in
             if case ServerActionType.setName(let name) = r.1 {
@@ -106,6 +112,7 @@ class ServerListViewController: BaseViewController<ServerListViewModel> {
             copyServer: copyServer,
             deleteServer: deleteServer,
             resetServer: resetServer,
+            rotateServer: rotateServer,
             setServerName: setServerName
         ))
 
@@ -162,6 +169,30 @@ class ServerListViewController: BaseViewController<ServerListViewModel> {
                     }))
                     alertController.addAction(UIAlertAction(title: "Cancel".localized, style: .cancel, handler: nil))
                     self.navigationController?.present(alertController, animated: true, completion: nil)
+                }))
+
+                alertController.addAction(UIAlertAction(title: "rotateKey".localized, style: .default, handler: { _ in
+                    // 第一次确认：警告轮换后果
+                    let firstConfirm = UIAlertController(
+                        title: "rotateKeyTitle".localized,
+                        message: "rotateKeyFirstConfirmMsg".localized,
+                        preferredStyle: .alert
+                    )
+                    firstConfirm.addAction(UIAlertAction(title: "continueAction".localized, style: .destructive, handler: { _ in
+                        // 第二次确认：最终确认
+                        let secondConfirm = UIAlertController(
+                            title: "rotateKeyFinalConfirmTitle".localized,
+                            message: "rotateKeyFinalConfirmMsg".localized,
+                            preferredStyle: .alert
+                        )
+                        secondConfirm.addAction(UIAlertAction(title: "rotateKeyConfirmAction".localized, style: .destructive, handler: { _ in
+                            relay.accept((viewModel.server, .rotateKey))
+                        }))
+                        secondConfirm.addAction(UIAlertAction(title: "Cancel".localized, style: .cancel, handler: nil))
+                        self.navigationController?.present(secondConfirm, animated: true, completion: nil)
+                    }))
+                    firstConfirm.addAction(UIAlertAction(title: "Cancel".localized, style: .cancel, handler: nil))
+                    self.navigationController?.present(firstConfirm, animated: true, completion: nil)
                 }))
 
                 alertController.addAction(UIAlertAction(title: "setAsDefaultServer".localized, style: .default, handler: { _ in

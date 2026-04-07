@@ -19,6 +19,7 @@ class ServerListViewModel: ViewModel, ViewModelType {
         let copyServer: Driver<Server>
         let deleteServer: Driver<Server>
         let resetServer: Driver<(Server, String?)>
+        let rotateServer: Driver<Server>
         let setServerName: Driver<(Server, String?)>
     }
 
@@ -135,12 +136,69 @@ class ServerListViewModel: ViewModel, ViewModelType {
             .bind(to: showSnackbar)
             .disposed(by: rx.disposeBag)
 
+        // 轮换服务器 Key 之前，先检查 DeviceToken
+        let rotateServer = input.rotateServer
+            .map { ($0, Client.shared.deviceToken.value) }
+            .asObservable().share()
+
+        // 轮换检查错误提示
+        rotateServer.filter { ($0.1?.count ?? 0) <= 0 }
+            .map { _ in "rotateKeyFailed".localized }
+            .bind(to: showSnackbar)
+            .disposed(by: rx.disposeBag)
+
+        // 对轮换的旧 key 发送错误的 deviceToken, 使其失效。
+        rotateServer.filter { ($0.1?.count ?? 0) > 0 && $0.0.key.count > 0 }.flatMapLatest {
+            BarkApi.provider
+                .request(.register(address: $0.0.address, key: $0.0.key, devicetoken: "deleted"))
+                .filterResponseError()
+        }
+        .subscribe()
+        .disposed(by: rx.disposeBag)
+
+        // 发送轮换请求（key 为空，服务器自动生成新 key）
+        let serverRotated = rotateServer.filter { ($0.1?.count ?? 0) > 0 }
+            .flatMapLatest { r -> Observable<Result<JSON, ApiError>> in
+                let server = r.0
+                let deviceToken = r.1!
+                return BarkApi.provider
+                    .request(.register(address: server.address, key: nil, devicetoken: deviceToken))
+                    .filterResponseError()
+            }
+            .map { result -> String? in
+                switch result {
+                case .success(let json):
+                    return json["data", "key"].rawString()
+                case .failure:
+                    return nil
+                }
+            }.share()
+
+        // 轮换成功后，更新本地服务器列表
+        let serverRotateSuccess = serverRotated.compactMap { $0 }.withLatestFrom(input.rotateServer) { newKey, server in
+            server.key = newKey
+            ServerManager.shared.updateServerKey(server: server)
+        }.share()
+
+        // 轮换成功提示
+        serverRotateSuccess
+            .map { "rotateKeySuccess".localized }
+            .bind(to: showSnackbar)
+            .disposed(by: rx.disposeBag)
+
+        // 轮换失败提示
+        serverRotated.filter { $0 == nil }
+            .map { _ in "rotateKeyFailed".localized }
+            .bind(to: showSnackbar)
+            .disposed(by: rx.disposeBag)
+
         // 服务器列表
         let servers = Observable
             .merge(
                 Observable.just(()),
                 serverDeleted,
                 serverResetSuccess,
+                serverRotateSuccess,
                 input.setServerName.map { _ in () }.asObservable()
             )
             .map {
@@ -158,7 +216,7 @@ class ServerListViewModel: ViewModel, ViewModelType {
         }
         
         // 当前服务器有改动
-        let serverChanged = Observable.merge(serverSelected, serverDeleted, serverResetSuccess)
+        let serverChanged = Observable.merge(serverSelected, serverDeleted, serverResetSuccess, serverRotateSuccess)
             .share()
 
         serverChanged.map {
